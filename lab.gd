@@ -9,7 +9,7 @@ const LINE := Color("233945")
 const PANEL := Color("0d1c28")
 const RATES := [1, 3, 8]
 
-var world := Model.new(314)
+var world := Model.new(7501)
 var field := Habitat.new()
 var normal := SystemFont.new()
 var bold := SystemFont.new()
@@ -19,6 +19,19 @@ var elapsed := 0.0
 var buttons: Array[Button] = []
 var confirm_reset := 0.0
 var run_id := 1
+var tab := 0
+var sliders: Array[HSlider] = []
+var last_state := []
+const FOOD_HINTS := [
+	"Получает энергию от света. В тесноте света меньше.",
+	"Питается зелёными частицами.",
+	"Охотится на другие клетки. Шипы добычи наносят ответный урон.",
+	"Ест зелёные частицы и останки.",
+	"Находит оранжевые останки на большом расстоянии."
+]
+const PARAMS := ["Температура воды","Появление пищи","Шанс мутации","Сила течения"]
+const ACTIONS := ["Клетка","Среда","Сводка"]
+const SHAPES := ["круг","овал","веретено"]
 
 func _ready() -> void:
 	normal.font_names = PackedStringArray(["Segoe UI", "Arial"])
@@ -32,7 +45,81 @@ func _ready() -> void:
 	for i in RATES.size():
 		add_button(842 + i * 64, 20, 56, str(RATES[i]) + "×", set_rate.bind(RATES[i]))
 	add_button(1248, 20, 164, "Новый мир", reset_world)
+	add_button(1068,20,161,"Управление",switch_tab.bind(3))
+	for i in 3:
+		add_button(1118+104*i,100,98,ACTIONS[i],switch_tab.bind(i))
+	add_button(1123,672,294,"Следить за клеткой",toggle_follow)
+	add_button(1123,726,141,"Тип",filter_kind)
+	add_button(1276,726,141,"Линия",filter_line)
+	add_button(1123,670,294,"Карта среды",toggle_map)
+	add_button(1123,724,294,"Стандартные условия",defaults)
+	for i in 5:
+		add_button(179+i*249,813,235,"",place.bind(i))
+		var b := buttons.back() as Button
+		b.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		b.tooltip_text = FOOD_HINTS[i]+"\nНажми здесь, затем щёлкни по воде."
+	var limits := [42,300,100,200]
+	for i in 4:
+		var slider := HSlider.new()
+		slider.position = Vector2(1124,387+i*78)
+		slider.size = Vector2(292,28)
+		slider.min_value = 4 if i == 0 else 0
+		slider.max_value = limits[i]
+		slider.step = 1
+		slider.focus_mode = Control.FOCUS_NONE
+		slider.value_changed.connect(adjust.bind(i))
+		slider.add_theme_stylebox_override("slider",box(Color("28404f")))
+		slider.get_theme_stylebox("slider").content_margin_top = 3
+		slider.get_theme_stylebox("slider").content_margin_bottom = 3
+		add_child(slider)
+		sliders.append(slider)
+	defaults()
+	buttons[9].tooltip_text = "Двойной щелчок по клетке или F"
+	buttons[10].tooltip_text = "Подсветить всех с таким же типом питания"
+	buttons[11].tooltip_text = "Подсветить потомков общего предка, даже если изменилось питание"
+	buttons[12].tooltip_text = "Цвет показывает температуру, стрелки — течение. Наведи курсор на воду."
+	field.inspected.connect(inspect)
 	style_buttons()
+
+func adjust(value: float,i: int) -> void:
+	match i:
+		0: world.temperature = value
+		1: world.supply = value
+		2: world.mutation_rate = value
+		3: world.current = value
+
+func defaults() -> void:
+	for i in 4:
+		sliders[i].value = [22,100,30,100][i]
+
+func switch_tab(i: int) -> void:
+	tab = 0 if i == 3 and tab == 3 else i
+	style_buttons()
+
+func inspect() -> void:
+	if field.highlight >= 0: field.highlight = world.selected.kind
+	switch_tab(0)
+
+func place(kind: int) -> void:
+	field.placing = -1 if field.placing == kind else kind
+	field.highlight = -1
+	field.lineage = -1
+	field.following = false
+	style_buttons()
+
+func toggle_follow() -> void:
+	if world.selected: field.follow(not field.following)
+
+func filter_kind() -> void:
+	field.lineage = -1
+	field.highlight = world.selected.kind if field.highlight < 0 and world.selected else -1
+
+func filter_line() -> void:
+	field.highlight = -1
+	field.lineage = world.selected.family if field.lineage < 0 and world.selected else -1
+
+func toggle_map() -> void:
+	field.overlay = not field.overlay
 
 func box(color: Color) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
@@ -57,12 +144,32 @@ func add_button(x: int, y: int, w: int, caption: String, action: Callable) -> vo
 	buttons.append(b)
 
 func style_buttons() -> void:
-	buttons[0].text = "Запустить" if paused else "Пауза"
+	buttons[0].text = "Продолжить" if paused else "Пауза"
 	buttons[4].text = "Сбросить мир?" if confirm_reset > 0 else "Новый мир"
+	buttons[5].text = "Закрыть" if tab == 3 else "Управление"
+	buttons[9].text = "Остановить слежение" if field.following else "Следить за клеткой"
+	buttons[10].text = "Выделить тип" if field.highlight < 0 else "Тип выбран"
+	buttons[11].text = "Вся линия" if field.lineage < 0 else "Линия №%d" % field.lineage
+	buttons[12].text = "Скрыть карту" if field.overlay else "Показать карту среды"
+	for slider in sliders: slider.visible = tab == 1
 	for i in buttons.size():
+		var b := buttons[i]
+		if i in [9,10,11]: b.visible = tab == 0 and world.selected != null
+		if i in [12,13]: b.visible = tab == 1
 		var on: bool = (i == 0 and paused) or (i in [1,2,3] and speed == RATES[i-1] and not paused)
-		buttons[i].add_theme_stylebox_override("normal", box(MINT if on else Color("19303e")))
-		buttons[i].add_theme_color_override("font_color", PANEL if on else TEXT)
+		if i in [6,7,8]: on = tab == i-6
+		if i == 9: on = field.following
+		if i == 10: on = field.highlight >= 0
+		if i == 11: on = field.lineage >= 0
+		if i == 12: on = field.overlay
+		var accent := MINT
+		var ink := TEXT
+		if i >= 14:
+			on = field.placing == i-14
+			accent = Model.COLORS[i-14]
+			ink = accent
+		b.add_theme_stylebox_override("normal",box(accent if on else Color("19303e")))
+		b.add_theme_color_override("font_color",PANEL if on else ink)
 
 func toggle_pause() -> void:
 	paused = not paused
@@ -82,7 +189,10 @@ func reset_world() -> void:
 		field.world = world
 		field.zoom = 1
 		field.offset = Vector2.ZERO
-		field.pulse = 0
+		field.reset_view()
+		field.overlay = false
+		tab = 0
+		defaults()
 		confirm_reset = 0
 		elapsed = 0
 		speed = 1
@@ -91,8 +201,14 @@ func reset_world() -> void:
 
 func _unhandled_key_input(event: InputEvent) -> void:
 	if event.pressed and not event.echo:
-		match event.keycode:
+		var key: int = event.physical_keycode if event.physical_keycode in [KEY_F,KEY_M] else event.keycode
+		match key:
 			KEY_SPACE: toggle_pause()
+			KEY_ESCAPE:
+				field.reset_view()
+				switch_tab(0)
+			KEY_F: toggle_follow()
+			KEY_M: toggle_map()
 			KEY_1: set_rate(1)
 			KEY_2: set_rate(3)
 			KEY_3: set_rate(8)
@@ -110,6 +226,17 @@ func _process(delta: float) -> void:
 		while elapsed >= Model.STEP:
 			world.step()
 			elapsed -= Model.STEP
+	if not world.selected:
+		field.highlight = -1
+		field.lineage = -1
+	var state := [world.selected != null,field.following,field.placing,field.highlight,field.lineage,field.overlay]
+	if state != last_state:
+		last_state = state
+		style_buttons()
+	var counts := [0,0,0,0,0]
+	for c in world.cells: counts[c.kind] += 1
+	for i in 5:
+		buttons[14+i].text = "+  %s   ·   %d" % [Model.NAMES[i],counts[i]]
 	queue_redraw()
 
 func label_at(x: float, y: float, s: String, sz: int = 18, color: Color = TEXT, heavy := false, right := false) -> void:
@@ -139,51 +266,77 @@ func _draw() -> void:
 	label_at(83, 53, "EvoLab", 32, TEXT, true)
 	draw_line(Vector2(218,26),Vector2(218,58),LINE,2)
 	label_at(244, 39, "Микромир", 20, TEXT, true)
-	label_at(245, 60, "ЭТАП  01    /    МИР  %02d" % run_id, 13, DIM, true)
+	label_at(245, 60, "V0.2    /    МИР  %02d" % run_id, 13, DIM, true)
 	var secs := int(world.ticks * Model.STEP)
 	draw_circle(Vector2(552,42), 5, Color("f7c871") if paused else MINT, true, -1, true)
 	label_at(570,50,"%02d:%02d:%02d" % [floori(secs / 3600.0), floori(secs / 60.0) % 60, secs % 60],23,TEXT,true)
-	label_at(1128,128,"ПОПУЛЯЦИЯ",15,MINT,true)
-	label_at(1128,181,str(world.cells.size()),44,TEXT,true)
-	label_at(1412,175,"клеток",18,DIM,false,true)
-	for j in 3:
-		draw_line(Vector2(1128,202 + j * 30), Vector2(1412,202 + j * 30), LINE)
+	label_at(1125,184,"ПОПУЛЯЦИЯ",15,DIM,true)
+	label_at(1415,189,str(world.cells.size()),32,TEXT,true,true)
 	var points := PackedVector2Array()
-	var peak := maxf(45, world.history.max() * 1.15)
+	var peak := maxf(45, world.history.max()*1.14)
 	for i in world.history.size():
-		points.append(Vector2(1128 + 284.0 * i / maxi(1, world.history.size()-1), 262 - 60.0 * world.history[i] / peak))
-	if points.size() > 1:
-		draw_polyline(points, MINT, 2.3, true)
-	draw_circle(points[-1], 4, MINT, true, -1, true)
-	label_at(1128,292,"Делений",17,DIM)
-	label_at(1412,292,str(world.births),17,TEXT,true,true)
-	label_at(1128,321,"Макс. поколение",17,DIM)
-	label_at(1412,321,str(world.max_generation),17,TEXT,true,true)
-	rule(346)
-	label_at(1128,385,"НАБЛЮДЕНИЕ",15,MINT,true)
+		points.append(Vector2(1126+288.0*i/maxi(1,world.history.size()-1),252-53.0*world.history[i]/peak))
+	for y in [204,228,252]: rule(y)
+	if points.size() > 1: draw_polyline(points,MINT,2.4,true)
+	draw_circle(points[-1],4,MINT,true,-1,true)
+	label_at(1125,285,"Рождений  %d" % world.births,17,MINT,true)
+	label_at(1415,285,"Смертей  %d" % world.deaths,17,Color("ff8996"),true,true)
+	rule(307)
+	match tab:
+		0: draw_inspector()
+		1: draw_settings()
+		2: draw_stats()
+		3: draw_help()
+	label_at(26,830,"ДОБАВИТЬ",15,MINT,true)
+	label_at(26,855,"Щелчок по воде",16,DIM)
+
+func row(y: int,caption: String,value: String,col := TEXT) -> void:
+	label_at(1125,y,caption,17,DIM)
+	label_at(1415,y,value,17,col,true,true)
+
+func draw_inspector() -> void:
 	var c := world.selected
-	if c:
-		var col := Color.from_hsv(c.hue,0.6,1)
-		draw_circle(Vector2(1140,426), 11, col, false, 2.2, true)
-		draw_circle(Vector2(1142,425), 5, col, true, -1, true)
-		label_at(1165,434,"Клетка  #%03d" % c.id,25,TEXT,true)
-		label_at(1128,468,"Линия %02d   /   Поколение %d" % [c.family,c.generation],17,DIM)
-		meter(521,"Энергия","%d %%" % int(c.energy), c.energy / 100, MINT)
-		meter(583,"Скорость","%.1f" % c.speed,c.speed / 88, Color("66baf9"))
-		meter(645,"Радиус обзора","%.1f" % c.vision,c.vision / 205, Color("b497ff"))
-		meter(707,"Размер","%.1f" % c.radius,c.radius / 25, col)
-		label_at(1128,765,"Возраст",17,DIM)
-		label_at(1412,765,"%.1f с" % c.age,17,TEXT,true,true)
-	else:
-		label_at(1128,435,"Клетка погибла",23,TEXT,true)
-		label_at(1128,474,"Выбери другую клетку" if world.cells else "Создай новый мир",18,DIM)
-	label_at(28,832,"ЛКМ",16,MINT,true)
-	label_at(28,858,"Выбрать клетку",17,TEXT)
-	label_at(245,832,"ЛКМ ПО ВОДЕ",16,MINT,true)
-	label_at(245,858,"Добавить пищу",17,TEXT)
-	label_at(489,832,"КОЛЕСО  /  ПКМ",16,MINT,true)
-	label_at(489,858,"Масштаб и перемещение",17,TEXT)
-	label_at(807,832,"ПРОБЕЛ  /  1  2  3",16,MINT,true)
-	label_at(807,858,"Пауза и скорость",17,TEXT)
-	label_at(1128,832,"F11",16,MINT,true)
-	label_at(1128,858,"Полный экран",17,TEXT)
+	if not c:
+		label_at(1125,358,"Клетка погибла",23,TEXT,true)
+		label_at(1125,393,world.last_loss,17,Color("ff9f96"))
+		label_at(1125,444,"Выбери другую клетку",18,DIM)
+		label_at(1125,472,"или добавь новую внизу.",18,DIM)
+		return
+	var col: Color = Model.COLORS[c.kind]
+	draw_circle(Vector2(1137,343),10,col,false,2,true)
+	draw_circle(Vector2(1139,342),4,col,true,-1,true)
+	label_at(1161,351,Model.NAMES[c.kind],23,col,true)
+	label_at(1415,350,"#%03d"%c.id,18,TEXT,true,true)
+	label_at(1125,382,"Линия %d   /   Поколение %d" % [c.family,c.generation],17,DIM)
+	meter(422,"Энергия","%d %%" % roundi(c.energy),c.energy/100,MINT)
+	row(472,c.stage()+"   /   %d с" % c.age,c.action,col)
+	row(504,"Скорость  /  обзор","%.0f  /  %.0f"%[c.pace(),c.sight()])
+	row(536,"Размер  /  форма","%.1f  /  %s"%[c.extent(),SHAPES[c.shape]])
+	row(568,"Вода  /  свет","%.1f °C  /  %d %%"%[world.heat(c.pos),world.light(c.pos)*100])
+	rule(584)
+	label_at(1125,614,"Жгутики ×%d    %s    %s" % [c.tails,"Реснички" if c.cilia else "","Шипы" if c.spikes else ""],17,TEXT)
+	label_at(1125,644,("Оболочка    " if c.shell else "")+("Глазок" if c.eye else ""),17,TEXT)
+
+func draw_settings() -> void:
+	label_at(1125,343,"УСЛОВИЯ МИРА",15,MINT,true)
+	for i in 4:
+		row(379+i*78,PARAMS[i],str(int(sliders[i].value))+(" °C" if i==0 else " %"))
+
+func draw_stats() -> void:
+	label_at(1125,344,"ПРИЧИНЫ ГИБЕЛИ",15,MINT,true)
+	for i in 3:
+		meter(383+i*59,Model.CAUSES[i],str(world.causes[i]),float(world.causes[i])/maxi(1,world.deaths),Model.COLORS[i])
+	rule(550)
+	row(586,"Макс. поколение",str(world.max_generation))
+	row(621,"Мутаций",str(world.mutations))
+	row(656,"Смен типа питания",str(world.diet_changes))
+	row(691,"Добавлено вручную",str(world.introduced))
+	row(726,"Частиц пищи",str(world.food.size()))
+	row(761,"Останков",str(world.remains.size()))
+
+func draw_help() -> void:
+	label_at(1125,344,"УПРАВЛЕНИЕ",15,MINT,true)
+	var tips := [["Клетка","Выбрать"],["Вода","Добавить пищу"],["Двойной щелчок","Следить"],["Колесо","Масштаб"],["Правая кнопка","Двигать мир"],["Пробел","Пауза"],["1  /  2  /  3","Скорость"],["M","Карта среды"],["F","Слежение"],["Esc","Сброс вида"],["F11","Полный экран"]]
+	for i in tips.size(): row(380+i*32,tips[i][0],tips[i][1])
+	label_at(1125,741,"Кнопки внизу добавляют клетку.",16,DIM)
+	label_at(1125,765,"Цифры показывают численность.",16,DIM)
